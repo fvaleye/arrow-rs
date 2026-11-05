@@ -115,7 +115,12 @@ impl<I: OffsetSizeTrait> OffsetBuffer<I> {
     }
 
     /// Converts this into an [`ArrayRef`] with the provided `data_type` and `null_buffer`
-    pub fn into_array(self, null_buffer: Option<Buffer>, data_type: ArrowType) -> ArrayRef {
+    pub fn into_array(mut self, null_buffer: Option<Buffer>, data_type: ArrowType) -> ArrayRef {
+        // Decoding grows `values` ahead of need, and `Buffer::from_vec` keeps that spare
+        // capacity for the array's lifetime, so release it unless it is too small to matter
+        if self.values.capacity() - self.values.len() > self.values.len() / 10 {
+            self.values.shrink_to_fit();
+        }
         let array_data_builder = ArrayDataBuilder::new(data_type)
             .len(self.len())
             .add_buffer(Buffer::from_vec(self.offsets))
@@ -225,6 +230,19 @@ mod tests {
             strings.iter().map(|x| x.unwrap()).collect::<Vec<_>>(),
             vec!["hello", "bar", "cd", "f", "ab", "e"]
         )
+    }
+
+    #[test]
+    fn test_into_array_shrinks_only_large_spare_values_capacity() {
+        let values_capacity = |spare: usize| {
+            let mut buffer = OffsetBuffer::<i32>::with_capacity(0);
+            buffer.values.reserve_exact(100 + spare);
+            buffer.try_push(&[b'a'; 100], true).unwrap();
+            let array = buffer.into_array(None, ArrowType::Utf8);
+            array.to_data().buffers()[1].capacity()
+        };
+        assert_eq!(values_capacity(1000), 100);
+        assert_eq!(values_capacity(10), 110);
     }
 
     #[test]
